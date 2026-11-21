@@ -1,0 +1,10 @@
+user backend
+topic read  bins/+/readings
+topic read  bins/+/events
+topic read  bins/+/classifications
+topic read  bins/+/status/#
+topic read  bins/+/ack
+topic write bins/+/settings
+
+user sim
+topic readwrite bins/#

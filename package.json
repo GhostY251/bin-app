@@ -8,7 +8,9 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "compose:up": "docker compose up -d",
+    "compose:down": "docker compose down"
   },
   "keywords": [],
   "author": "",
