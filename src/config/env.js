@@ -26,7 +26,9 @@ const schema = z.object({
   MQTT_CA_FILE: optionalString,
   MQTT_REJECT_UNAUTHORIZED: boolString,
 
-  ADMIN_CODE: z.string().min(16, 'must be at least 16 characters'),
+  ADMIN_USERNAME: z.string().min(3).default('admin'),
+  ADMIN_PASSWORD: z.string().min(12, 'must be at least 12 characters'),
+  SESSION_TTL_DAYS: z.coerce.number().int().positive().default(7),
 
   DEFAULT_REPORT_INTERVAL_S: z.coerce.number().int().positive().default(60),
   OFFLINE_AFTER_FACTOR: z.coerce.number().positive().default(3),

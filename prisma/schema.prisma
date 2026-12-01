@@ -7,3 +7,351 @@ datasource db {
   url               = env("DATABASE_URL")
   shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
+
+// ================= enums =================
+
+enum AccountRole {
+  ADMIN
+  TEAM
+}
+
+enum BinStatus {
+  UNASSIGNED
+  ACTIVE
+  RETIRED
+}
+
+enum ServiceState {
+  NORMAL
+  MAINTENANCE
+  OUT_OF_SERVICE
+}
+
+enum ContainerType {
+  ORGANIC
+  GLASS
+
+  PLASTIC
+  UNSORTED
+}
+
+enum FillState {
+  UNKNOWN
+  OK
+  NEAR_FULL
+  URGENT
+  FULL
+}
+
+enum EventType {
+  NEAR_FULL
+  URGENT
+  CONTAINER_FULL
+  BIN_FULL_LOCKED
+  MISROUTED
+  FAULT
+  OFFLINE
+}
+
+enum WorkflowState {
+  NEW
+  SEEN
+  DONE
+}
+
+enum FeedbackType {
+  FULL
+  DIRTY
+  BROKEN
+
+  WRONG_SORTING
+  OTHER
+}
+
+enum MissionStatus {
+  PROPOSED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum StopStatus {
+  PLANNED
+  COLLECTED
+  SKIPPED
+}
+
+enum MessageType {
+  INSTALL
+  PROBLEM
+  NOTE
+}
+
+// ================= accounts and teams =================
+
+model Account {
+  id           String      @id @default(uuid()) @db.Uuid
+  username     String      @unique
+  passwordHash String                            // "scrypt$<salt>$<hash>", never the password
+  role         AccountRole
+  active       Boolean     @default(true)        // false = cannot log in, sessions refused
+  lastLoginAt  DateTime?   @db.Timestamptz(3)
+
+  createdAt    DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @db.Timestamptz(3)
+
+  team     Team?
+  sessions Session[]
+
+  @@map("accounts")
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  accountId String   @db.Uuid
+  tokenHash String   @unique                     // SHA-256 of the token; the token is never stored
+  userAgent String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Team {
+  id             String    @id @default(uuid()) @db.Uuid
+  accountId      String    @unique @db.Uuid
+  name           String    @unique
+  color          String    @default("#0F766E")
+  capacityKg     Float                            // truck capacity, one number
+  onDuty         Boolean   @default(false)
+  dutySince      DateTime? @db.Timestamptz(3)
+
+  lastLat        Float?                           // latest position only
+  lastLng        Float?
+  lastAccuracyM  Float?
+  lastLocationAt DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  account  Account       @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  shifts   Shift[]
+  missions Mission[]
+  messages TeamMessage[]
+
+  @@map("teams")
+}
+
+model Shift {
+  id        String   @id @default(uuid()) @db.Uuid
+  teamId    String   @db.Uuid
+  startsAt  DateTime @db.Timestamptz(3)
+  endsAt    DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@index([teamId, startsAt])
+  @@map("shifts")
+}
+
+// ================= bins (unchanged except the two new relations) =================
+
+model Bin {
+  id                   String       @id              // the Pi serial number, lower case
+
+  claimCode            String       @unique          // last 6 characters of id, upper case
+  name                 String?
+  lat                  Float?
+  lng                  Float?
+  status               BinStatus    @default(UNASSIGNED)
+  serviceState         ServiceState @default(NORMAL)
+  serviceNote          String?
+  serviceSince         DateTime?    @db.Timestamptz(3)
+  reportIntervalS      Int          @default(60)
+  online               Boolean      @default(false)
+  inletState           String?                       // ready | busy | locked_full | locked_service | fault
+  piSettingsV          Int?                          // settings version the Pi says it has
+  settingsVersion      Int          @default(1)      // the "v" we publish
+  settingsAckedVersion Int          @default(0)      // the last "v" the bin acknowledged
+  settingsAckedAt      DateTime?    @db.Timestamptz(3)
+  firstSeenAt          DateTime     @default(now()) @db.Timestamptz(3)
+  claimedAt            DateTime?    @db.Timestamptz(3)
+  lastSeenAt           DateTime?    @db.Timestamptz(3)
+  updatedAt            DateTime     @updatedAt @db.Timestamptz(3)
+
+  compartments    Compartment[]
+  events          Event[]
+  classifications Classification[]
+  feedback        Feedback[]
+  missionStops    MissionStop[]
+  teamMessages    TeamMessage[]
+
+  @@index([status])
+  @@index([updatedAt])
+  @@map("bins")
+}
+
+
+model Compartment {
+  id              Int           @id @default(autoincrement())
+  binId           String
+  slot            Int                                 // 0 organic, 1 glass, 2 plastic, 3 unsorted
+  type            ContainerType
+  weightLimitKg   Float
+  nearPct         Int           @default(70)
+  urgentPct       Int           @default(90)
+  // latest state, written on every reading
+  levelPct        Float?
+  distanceCm      Float?
+  weightKg        Float?
+  quality         String?
+  fillState       FillState     @default(UNKNOWN)
+  measuredAt      DateTime?     @db.Timestamptz(3)
+  lastCollectedAt DateTime?     @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  bin Bin @relation(fields: [binId], references: [id], onDelete: Cascade)
+
+  @@unique([binId, slot])
+  @@map("compartments")
+}
+
+// TimescaleDB hypertable: one row per container per reading.
+// No relation and no foreign key to Bin, on purpose.
+model Reading {
+  binId      String
+  slot       Int
+  ts         DateTime @db.Timestamptz(3)
+  distanceCm Float?
+  levelPct   Float?
+
+  weightKg   Float?
+  quality    String?
+
+  @@id([binId, slot, ts])
+  @@map("readings")
+}
+
+model Event {
+  id             String        @id @default(uuid()) @db.Uuid
+  binId          String
+  slot           Int?
+  type           EventType
+  state          WorkflowState @default(NEW)
+  detail         Json?
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  clearedAt      DateTime?     @db.Timestamptz(3)
+  needsNotify    Boolean       @default(false)
+  notifiedAt     DateTime?     @db.Timestamptz(3)
+  lastNotifyAt   DateTime?     @db.Timestamptz(3)
+  notifyAttempts Int           @default(0)
+
+  bin Bin @relation(fields: [binId], references: [id], onDelete: Cascade)
+
+  @@index([binId, type, clearedAt])
+  @@index([state, createdAt])
+  @@index([needsNotify, notifiedAt])
+  @@map("events")
+}
+
+model Classification {
+  id         Int      @id @default(autoincrement())
+  binId      String
+
+  ts         DateTime @db.Timestamptz(3)
+  predicted  String                          // organic | glass | plastic | other
+  confidence Float
+  usedSlot   Int?
+
+  bin Bin @relation(fields: [binId], references: [id], onDelete: Cascade)
+
+  @@index([binId, ts])
+  @@map("classifications")
+}
+
+model Feedback {
+  id        String        @id @default(uuid()) @db.Uuid
+  binId     String
+  type      FeedbackType
+  message   String?
+  contact   String?
+  state     WorkflowState @default(NEW)
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  bin Bin @relation(fields: [binId], references: [id], onDelete: Cascade)
+
+  @@index([state, createdAt])
+  @@index([binId, createdAt])
+  @@map("feedback")
+}
+
+// ================= missions =================
+
+model Mission {
+  id                 String        @id @default(uuid()) @db.Uuid
+  teamId             String        @db.Uuid
+
+  status             MissionStatus @default(PROPOSED)
+  strategy           String                          // balanced | nearest | urgent_first | shortest
+  plannedDistanceKm  Float?
+  plannedDurationMin Float?
+  plannedLoadKg      Float?
+  proposedAt         DateTime      @default(now()) @db.Timestamptz(3)
+  acceptedAt         DateTime?     @db.Timestamptz(3)   // the timer starts here
+  completedAt        DateTime?     @db.Timestamptz(3)   // the timer stops here
+  
+  team  Team          @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  stops MissionStop[]
+
+  @@index([teamId, status])
+  @@index([status, proposedAt])
+  @@map("missions")
+}
+
+model MissionStop {
+  id          String     @id @default(uuid()) @db.Uuid
+  missionId   String     @db.Uuid
+  binId       String
+  seq         Int                                    // 1, 2, 3 ... order in the route
+  etaAt       DateTime?  @db.Timestamptz(3)          // planned arrival
+  loadKg      Float?                                  // the bin's weight when it was planned
+  reasons     Json?                                   // ["Glass 92 %", "Plastic 4.6/5 kg"]
+  status      StopStatus @default(PLANNED)
+  arrivedAt   DateTime?  @db.Timestamptz(3)
+  collectedAt DateTime?  @db.Timestamptz(3)
+  skippedAt   DateTime?  @db.Timestamptz(3)
+  skipReason  String?
+
+
+  mission Mission @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  bin     Bin     @relation(fields: [binId], references: [id], onDelete: Restrict)
+
+  @@unique([missionId, seq])
+  @@index([binId, status])
+  @@map("mission_stops")
+}
+
+model TeamMessage {
+  id         String        @id @default(uuid()) @db.Uuid
+  teamId     String        @db.Uuid
+  type       MessageType
+  text       String?
+  claimCode  String?                                 // INSTALL: the code printed on the bin
+  binId      String?                                 // found from claimCode, or chosen for PROBLEM
+  lat        Float?                                  // where the team was when it sent this
+  lng        Float?
+  accuracyM  Float?
+  capturedAt DateTime?     @db.Timestamptz(3)
+  state      WorkflowState @default(NEW)
+  createdAt  DateTime      @default(now()) @db.Timestamptz(3)
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  bin  Bin? @relation(fields: [binId], references: [id], onDelete: SetNull)
+
+  @@index([state, createdAt])
+  @@index([teamId, createdAt])
+  @@map("team_messages")
+}
