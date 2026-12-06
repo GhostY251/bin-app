@@ -30,7 +30,6 @@ enum ServiceState {
 enum ContainerType {
   ORGANIC
   GLASS
-
   PLASTIC
   UNSORTED
 }
@@ -63,7 +62,6 @@ enum FeedbackType {
   FULL
   DIRTY
   BROKEN
-
   WRONG_SORTING
   OTHER
 }
